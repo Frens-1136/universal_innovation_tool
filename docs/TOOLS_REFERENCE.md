@@ -1,6 +1,6 @@
 # Tools, Resources, and Prompts Reference
 
-## MCP Tools (24)
+## MCP Tools (28)
 
 ### Research & Analysis
 1. `deep_research` — Multi-source deep research across any domain, product, or market.
@@ -36,13 +36,22 @@
 ### Reporting
 24. `generate_research_report` — Generate a 14-section report in Markdown or JSON (optional local save).
 
-## MCP Resources (4)
+### Comparative Research, Business Model & Verification
+25. `comparative_research` — Compare multiple products, websites, or technologies side-by-side using uniform criteria.
+26. `business_model_analyzer` — Analyze business model and monetization signals (confirmed vs. possible vs. unknown).
+27. `claim_verifier` — Verify a specific claim against retrieved public sources and detect contradictions.
+28. `source_discovery` — Discover and quality-rank public sources without running full synthesis.
+
+## MCP Resources (7)
 - `config://current` — Redacted runtime configuration.
 - `reports://saved` — Locally saved report metadata.
 - `sessions://recent` — Recent research session metadata.
 - `evaluations://recent` — Recent weighted idea evaluation records.
+- `methodology://research` — Research depth modes, source quality tiers, and evidence-first rules.
+- `domains://supported` — All supported research domains and innovation idea categories.
+- `methodology://confidence` — Explainable confidence scoring rules, caps, and contradiction penalties.
 
-## MCP Prompts (7)
+## MCP Prompts (8)
 - `universal_deep_research`
 - `competitor_analysis`
 - `market_opportunity_discovery`
@@ -50,3 +59,4 @@
 - `product_evaluation`
 - `critical_idea_review`
 - `mvp_roadmap_creation`
+- `business_model_review`

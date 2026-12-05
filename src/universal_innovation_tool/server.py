@@ -63,9 +63,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         default="stdio",
         help="MCP transport to run (default: stdio)",
     )
+    parser.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="Host to bind when using streamable-http transport (default: 127.0.0.1)",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=8000,
+        help="Port to bind when using streamable-http transport (default: 8000)",
+    )
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     cfg = AppConfig.load()
     server = create_server(cfg)
-    server.run(transport=args.transport)
+    if args.transport == "streamable-http":
+        server.run(transport=args.transport, host=args.host, port=args.port)
+    else:
+        server.run(transport=args.transport)
     return 0

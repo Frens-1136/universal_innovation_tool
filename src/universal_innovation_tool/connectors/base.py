@@ -23,6 +23,8 @@ class ConnectorResult(BaseModel):
     sources: list[SourceRecord] = Field(default_factory=list)
     evidence: list[EvidenceItem] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
+    failures: list[dict[str, str | int | None]] = Field(default_factory=list)
+    http_statuses: dict[str, int | str] = Field(default_factory=dict)
 
 
 class ResearchConnector(ABC):

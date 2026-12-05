@@ -64,6 +64,8 @@ class IdeaConcept(BaseModel):
     technical_complexity: str
     risks: list[str] = Field(default_factory=list)
     evidence_urls: list[str] = Field(default_factory=list)
+    research_gaps_addressed: list[str] = Field(default_factory=list)
+    validation_experiments: list[str] = Field(default_factory=list)
     hypothesis_status: str = "Generated hypothesis (requires validation against market evidence)"
     provisional_notes: list[str] = Field(default_factory=list)
 
@@ -104,6 +106,7 @@ class WeightedEvaluationResult(BaseModel):
     provisional: bool
     dimensions: list[DimensionScore]
     summary: str
+    scoring_methodology: str = ""
 
 
 class CritiqueResult(BaseModel):

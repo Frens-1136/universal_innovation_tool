@@ -9,8 +9,13 @@ from typing import Any, Literal
 from mcp.server.mcpserver import MCPServer
 
 from universal_innovation_tool.config import AppConfig
-from universal_innovation_tool.connectors.registry import ConnectorRegistry
+from universal_innovation_tool.connectors.registry import (
+    ConnectorRegistry,
+    extract_keywords,
+    score_source_relevance,
+)
 from universal_innovation_tool.errors import ErrorCode, ToolError
+from universal_innovation_tool.evidence import SourceQualityTier, VerificationStatus
 from universal_innovation_tool.innovation.engine import InnovationEngine
 from universal_innovation_tool.innovation.evaluation import EvaluationEngine
 from universal_innovation_tool.innovation.models import IdeaCategory, IdeaComparisonRow
@@ -21,7 +26,7 @@ from universal_innovation_tool.reports import (
     save_report_to_disk,
 )
 from universal_innovation_tool.research.engine import UniversalResearchEngine
-from universal_innovation_tool.research.models import ResearchDomain
+from universal_innovation_tool.research.models import ResearchDepth, ResearchDomain
 from universal_innovation_tool.storage import LocalStorage
 
 
@@ -48,13 +53,16 @@ def register_all(
         domain: ResearchDomain,
         urls: list[str] | None = None,
         limit_per_source: int = 5,
+        depth: ResearchDepth | None = None,
     ) -> dict[str, Any]:
+        effective_depth = depth if depth is not None else ResearchDepth(config.default_research_depth)
         try:
             brief = await research_engine.research(
                 subject,
                 domain=domain,
                 urls=urls,
                 limit_per_source=limit_per_source,
+                depth=effective_depth,
             )
             store.record_session(
                 session_id=uuid.uuid4().hex[:12],
@@ -385,8 +393,170 @@ def register_all(
         except ToolError as exc:
             return exc.to_dict()
 
-    # --- Report Generation (Section 16) ---
+    # --- Comparative Research Tool (Phase 2, Tool #25) ---
 
+    @server.tool(
+        description="Compare multiple products, websites, or technologies side-by-side using uniform criteria."
+    )
+    async def comparative_research(
+        subjects: list[str],
+        domain: ResearchDomain = ResearchDomain.GENERAL,
+        urls_per_subject: dict[str, list[str]] | None = None,
+        limit_per_source: int = 5,
+        criteria: list[str] | None = None,
+    ) -> dict[str, Any]:
+        try:
+            res = await research_engine.comparative_research(
+                subjects,
+                domain=domain,
+                urls_per_subject=urls_per_subject,
+                limit_per_source=limit_per_source,
+                criteria=criteria,
+            )
+            return _safe_call_result({"comparison": res.model_dump(mode="json")})
+        except ToolError as exc:
+            return exc.to_dict()
+        except Exception as exc:  # noqa: BLE001
+            safe_msg = redact_secrets(
+                str(exc),
+                (config.optional_search_api_key,) if config.optional_search_api_key else (),
+            )
+            return ToolError(ErrorCode.INTERNAL_ERROR, safe_msg).to_dict()
+
+    # --- Phase 6 Tools (#26-#28): Business Model, Claim Verification, Source Discovery ---
+
+    @server.tool(
+        description="Analyze business model and monetization signals (confirmed vs possible vs unknown)."
+    )
+    async def business_model_analyzer(
+        subject: str,
+        urls: list[str] | None = None,
+        limit_per_source: int = 5,
+    ) -> dict[str, Any]:
+        try:
+            res = await research_engine.analyze_business_model(
+                subject, urls=urls, limit_per_source=limit_per_source
+            )
+            return _safe_call_result({"business_model": res.model_dump(mode="json")})
+        except ToolError as exc:
+            return exc.to_dict()
+        except Exception as exc:  # noqa: BLE001
+            safe_msg = redact_secrets(
+                str(exc),
+                (config.optional_search_api_key,) if config.optional_search_api_key else (),
+            )
+            return ToolError(ErrorCode.INTERNAL_ERROR, safe_msg).to_dict()
+
+    @server.tool(
+        description="Verify a specific claim against retrieved public sources and detect contradictions."
+    )
+    async def claim_verifier(
+        claim: str,
+        urls: list[str] | None = None,
+        subject: str = "",
+        limit_per_source: int = 5,
+    ) -> dict[str, Any]:
+        try:
+            if not claim.strip():
+                raise ToolError(ErrorCode.INVALID_INPUT, "claim must not be empty.")
+            brief = await research_engine.research(
+                subject.strip() or claim.strip(),
+                domain=ResearchDomain.GENERAL,
+                urls=urls,
+                limit_per_source=limit_per_source,
+            )
+            keywords = extract_keywords(claim)
+            supporting_sources: list[dict[str, Any]] = []
+            for src in brief.sources:
+                rel = score_source_relevance(src, keywords)
+                if src.is_first_party or rel >= 0.4:
+                    supporting_sources.append(
+                        {
+                            "title": src.title,
+                            "url": src.final_url,
+                            "source_type": src.source_type.value,
+                            "quality_tier": src.quality_tier.value,
+                            "is_first_party": src.is_first_party,
+                            "relevance_score": rel,
+                            "published_at": src.published_at,
+                            "excerpt": src.excerpt[:250],
+                        }
+                    )
+
+            if brief.contradictions:
+                status = VerificationStatus.CONFLICTING
+            elif any(s["is_first_party"] for s in supporting_sources):
+                status = VerificationStatus.VERIFIED
+            elif supporting_sources:
+                status = VerificationStatus.SUPPORTED
+            else:
+                status = VerificationStatus.UNVERIFIED
+
+            return _safe_call_result(
+                {
+                    "verification": {
+                        "claim": claim.strip(),
+                        "status": status.value,
+                        "confidence_indicator": brief.confidence_indicator,
+                        "supporting_sources": supporting_sources,
+                        "contradictions": brief.contradictions,
+                        "warnings": brief.warnings,
+                    }
+                }
+            )
+        except ToolError as exc:
+            return exc.to_dict()
+        except Exception as exc:  # noqa: BLE001
+            safe_msg = redact_secrets(
+                str(exc),
+                (config.optional_search_api_key,) if config.optional_search_api_key else (),
+            )
+            return ToolError(ErrorCode.INTERNAL_ERROR, safe_msg).to_dict()
+
+    @server.tool(
+        description="Discover and quality-rank public sources (GitHub, Hacker News, and URLs) without synthesis."
+    )
+    async def source_discovery(
+        topic: str = "",
+        urls: list[str] | None = None,
+        limit_per_source: int = 5,
+        include_github: bool = True,
+        include_hacker_news: bool = True,
+    ) -> dict[str, Any]:
+        try:
+            if not topic.strip() and not urls:
+                raise ToolError(
+                    ErrorCode.INVALID_INPUT,
+                    "Provide a topic or at least one URL for source discovery.",
+                )
+            brief = await research_engine.research(
+                topic.strip() or (urls[0] if urls else ""),
+                domain=ResearchDomain.GENERAL,
+                urls=urls,
+                limit_per_source=limit_per_source,
+                include_github=include_github,
+                include_hacker_news=include_hacker_news,
+            )
+            return _safe_call_result(
+                {
+                    "discovery": {
+                        "topic": brief.subject,
+                        "sources": [s.model_dump(mode="json") for s in brief.sources],
+                        "diagnostics": brief.diagnostics.model_dump(mode="json"),
+                        "warnings": brief.warnings,
+                    }
+                }
+            )
+        except ToolError as exc:
+            return exc.to_dict()
+        except Exception as exc:  # noqa: BLE001
+            safe_msg = redact_secrets(
+                str(exc),
+                (config.optional_search_api_key,) if config.optional_search_api_key else (),
+            )
+            return ToolError(ErrorCode.INTERNAL_ERROR, safe_msg).to_dict()
+
+    # --- Report Generation (Section 16) ---
     @server.tool(description="Generate a structured 14-section research report in Markdown or JSON.")
     def generate_research_report(
         title: str,
@@ -511,6 +681,59 @@ def register_all(
     def get_recent_evaluations() -> str:
         return json.dumps(store.list_recent_evaluations(), indent=2)
 
+    @server.resource(
+        "methodology://research",
+        name="research_methodology",
+        description="Research depth modes, source quality tiers, and evidence-first rules.",
+        mime_type="application/json",
+    )
+    def get_research_methodology() -> str:
+        return json.dumps(
+            {
+                "core_principle": "Research first. Evidence second. Analysis third. Recommendations last.",
+                "depth_modes": [d.value for d in ResearchDepth],
+                "source_quality_tiers": [t.value for t in SourceQualityTier],
+                "verification_statuses": [v.value for v in VerificationStatus],
+                "never_fabricate_unverified_claims": True,
+            },
+            indent=2,
+        )
+
+    @server.resource(
+        "domains://supported",
+        name="supported_research_domains",
+        description="All supported research domains and innovation idea categories.",
+        mime_type="application/json",
+    )
+    def get_supported_domains() -> str:
+        return json.dumps(
+            {
+                "research_domains": [d.value for d in ResearchDomain],
+                "idea_categories": [c.value for c in IdeaCategory],
+            },
+            indent=2,
+        )
+
+    @server.resource(
+        "methodology://confidence",
+        name="confidence_scoring_methodology",
+        description="Explainable confidence scoring rules, caps, and contradiction penalties.",
+        mime_type="application/json",
+    )
+    def get_confidence_methodology() -> str:
+        return json.dumps(
+            {
+                "levels": ["insufficient", "low", "medium", "high"],
+                "score_range": [0.0, 1.0],
+                "rules": {
+                    "zero_first_party_cap": "Score capped <= 0.59; URL/website targets capped at low/insufficient.",
+                    "contradiction_penalty": "0.15 per contradiction (up to 0.30); downgrades high to medium.",
+                    "historical_threshold_days": 730,
+                },
+            },
+            indent=2,
+        )
+
     # --- MCP Prompts (Section 13) ---
 
     @server.prompt(description="Universal deep research workflow prompt.")
@@ -560,4 +783,11 @@ def register_all(
         return (
             f"Create an actionable MVP-to-launch plan for '{idea_name}' using "
             "`idea_expander`, `cost_estimator`, and `generate_roadmap`."
+        )
+
+    @server.prompt(description="Evidence-first business model and claim verification prompt.")
+    def business_model_review(subject: str, url: str = "") -> str:
+        return (
+            f"Analyze '{subject}' ({url or 'no URL provided'}) using `business_model_analyzer` "
+            "and `claim_verifier`. Clearly separate confirmed models from possible inferences and unknowns."
         )

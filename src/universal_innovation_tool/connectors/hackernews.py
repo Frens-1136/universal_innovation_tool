@@ -15,6 +15,7 @@ from universal_innovation_tool.evidence import (
     SourceRecord,
     SourceType,
     VerificationStatus,
+    is_historical_date,
     make_evidence_from_source,
 )
 from universal_innovation_tool.http_client import SafeHttpClient
@@ -67,6 +68,7 @@ class HackerNewsConnector(ResearchConnector):
             num_comments = int(hit.get("num_comments") or 0)
             created_at = hit.get("created_at")
 
+            pub_str = str(created_at) if created_at else None
             excerpt = f"{title} — {points} points, {num_comments} comments on Hacker News."
             source = SourceRecord(
                 source_id=make_source_id(hn_url),
@@ -76,10 +78,13 @@ class HackerNewsConnector(ResearchConnector):
                 source_type=SourceType.HACKER_NEWS,
                 status_code=resp.status_code,
                 content_type="application/json",
-                published_at=str(created_at) if created_at else None,
+                published_at=pub_str,
                 excerpt=excerpt,
                 text_length=len(title),
                 domain="news.ycombinator.com",
+                retrieval_status="retrieved",
+                is_first_party=False,
+                is_historical=is_historical_date(pub_str),
                 metadata={
                     "story_url": story_url,
                     "points": points,

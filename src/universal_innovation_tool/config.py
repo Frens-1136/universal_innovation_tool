@@ -10,6 +10,8 @@ from typing import Literal
 from dotenv import dotenv_values
 from pydantic import BaseModel, Field, field_validator
 
+from universal_innovation_tool.evidence import ResearchDepth
+
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 
 
@@ -25,6 +27,10 @@ class AppConfig(BaseModel):
     storage_enabled: bool = True
     log_level: LogLevel = "INFO"
     request_timeout: float = Field(default=15.0, ge=1.0, le=120.0)
+    default_research_depth: ResearchDepth = ResearchDepth.STANDARD
+    http_max_retries: int = Field(default=2, ge=0, le=5)
+    http_retry_backoff_seconds: float = Field(default=0.5, ge=0.0, le=10.0)
+    http_max_retry_after_seconds: float = Field(default=10.0, ge=0.0, le=60.0)
     max_research_sources: int = Field(default=10, ge=1, le=50)
     max_concurrent_requests: int = Field(default=4, ge=1, le=20)
     cache_ttl: int = Field(default=300, ge=0, le=86400)
@@ -34,7 +40,7 @@ class AppConfig(BaseModel):
     allow_private_network: bool = False
     optional_search_provider: str = ""
     optional_search_api_key: str = ""
-    user_agent: str = "universal_innovation_tool/0.1.0 (+https://modelcontextprotocol.io)"
+    user_agent: str = "universal_innovation_tool/0.2.0 (+https://modelcontextprotocol.io)"
 
     @field_validator("log_level", mode="before")
     @classmethod
@@ -42,6 +48,15 @@ class AppConfig(BaseModel):
         if isinstance(value, str):
             return value.strip().upper()
         return "INFO"
+
+    @field_validator("default_research_depth", mode="before")
+    @classmethod
+    def _normalize_research_depth(cls, value: object) -> str:
+        if isinstance(value, ResearchDepth):
+            return value.value
+        if isinstance(value, str):
+            return value.strip().lower()
+        return ResearchDepth.STANDARD.value
 
     @classmethod
     def load(cls, config_file: Path | None = None, env_file: Path | None = None) -> AppConfig:
@@ -73,6 +88,10 @@ class AppConfig(BaseModel):
             "RESEARCH_STORAGE_ENABLED": ("storage_enabled", bool),
             "LOG_LEVEL": ("log_level", str),
             "REQUEST_TIMEOUT": ("request_timeout", float),
+            "DEFAULT_RESEARCH_DEPTH": ("default_research_depth", str),
+            "HTTP_MAX_RETRIES": ("http_max_retries", int),
+            "HTTP_RETRY_BACKOFF_SECONDS": ("http_retry_backoff_seconds", float),
+            "HTTP_MAX_RETRY_AFTER_SECONDS": ("http_max_retry_after_seconds", float),
             "MAX_RESEARCH_SOURCES": ("max_research_sources", int),
             "MAX_CONCURRENT_REQUESTS": ("max_concurrent_requests", int),
             "CACHE_TTL": ("cache_ttl", int),

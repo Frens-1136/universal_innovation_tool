@@ -105,6 +105,11 @@ class EvaluationEngine:
             if any_provisional
             else "Evidence-informed evaluation."
         )
+        methodology = (
+            f"Weighted linear sum across {len(active_weights)} dimensions (0–10 scale, weights sum to "
+            f"{weight_sum:.2f}). Missing dimension scores default to 5.0 (provisional); evaluations "
+            "with evidence_count == 0 are automatically marked provisional."
+        )
         return WeightedEvaluationResult(
             idea_name=idea_name.strip(),
             total_score_out_of_10=total_rounded,
@@ -112,6 +117,7 @@ class EvaluationEngine:
             provisional=any_provisional,
             dimensions=dimensions,
             summary=f"{idea_name.strip()} scored {total_rounded}/10 ({pct}%). {status_note}",
+            scoring_methodology=methodology,
         )
 
     def critique_idea(

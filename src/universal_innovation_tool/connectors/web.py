@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import re
+import xml.etree.ElementTree as ET
 from typing import TypedDict
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 from bs4 import BeautifulSoup
 
@@ -18,11 +19,39 @@ from universal_innovation_tool.evidence import (
     SourceRecord,
     SourceType,
     VerificationStatus,
+    is_historical_date,
     make_evidence_from_source,
 )
 from universal_innovation_tool.http_client import SafeHttpClient
 
 _WHITESPACE_RE = re.compile(r"\s+")
+_CHALLENGE_MARKERS = (
+    "verify you are human",
+    "cf-chl-bypass",
+    "cf-turnstile",
+    "just a moment...",
+    "enable javascript and cookies to continue",
+    "attention required! | cloudflare",
+    "g-recaptcha",
+    "hcaptcha.com/1/api.js",
+)
+
+
+def _is_challenge_page(html_or_text: str, status_code: int) -> bool:
+    """Detect common anti-bot or CAPTCHA challenge pages without bypassing them."""
+    sample = html_or_text[:4000].lower()
+    if status_code in {403, 429, 503} and any(m in sample for m in _CHALLENGE_MARKERS):
+        return True
+    # Even on 200, a tiny page dominated by a challenge marker is a gate
+    return len(html_or_text) < 15000 and any(
+        m in sample
+        for m in (
+            "verify you are human",
+            "just a moment...",
+            "attention required! | cloudflare",
+            "enable javascript and cookies to continue",
+        )
+    )
 
 
 class HtmlSummary(TypedDict):
@@ -62,6 +91,10 @@ def parse_html_summary(html: str, url: str) -> HtmlSummary:
         if meta_date and meta_date.get("content"):
             published_at = str(meta_date["content"]).strip()
             break
+    if not published_at:
+        time_tag = soup.find("time", attrs={"datetime": True})
+        if time_tag and time_tag.get("datetime"):
+            published_at = str(time_tag["datetime"]).strip()
 
     headings: list[str] = []
     for h in soup.find_all(["h1", "h2", "h3"], limit=20):
@@ -99,6 +132,22 @@ class WebConnector(ResearchConnector):
         source_type: SourceType = SourceType.USER_URL,
     ) -> ConnectorResult:
         resp = await self._http.fetch_text(query_or_target)
+        if _is_challenge_page(resp.text, resp.status_code):
+            raise ToolError(
+                ErrorCode.PERMISSION_DENIED,
+                f"Access blocked by anti-bot or CAPTCHA challenge (HTTP {resp.status_code}) at '{resp.final_url}'.",
+                details={
+                    "url": resp.final_url,
+                    "status_code": resp.status_code,
+                    "blocked_reason": "captcha_or_challenge",
+                },
+            )
+        if resp.status_code in {401, 403, 451}:
+            raise ToolError(
+                ErrorCode.PERMISSION_DENIED,
+                f"HTTP {resp.status_code} access denied for '{resp.final_url}'.",
+                details={"url": resp.final_url, "status_code": resp.status_code},
+            )
         if resp.status_code >= 400:
             raise ToolError(
                 ErrorCode.CONNECTION_FAILURE,
@@ -130,6 +179,12 @@ class WebConnector(ResearchConnector):
             text_length = len(resp.text)
             metadata = {"body_preview": resp.text[:1500]}
 
+        pub_str = str(published_at) if published_at else None
+        is_first_party = source_type in {
+            SourceType.USER_URL,
+            SourceType.WEBSITE,
+            SourceType.OFFICIAL_DOCS,
+        }
         source = SourceRecord(
             source_id=make_source_id(resp.final_url),
             url=resp.url,
@@ -138,10 +193,14 @@ class WebConnector(ResearchConnector):
             source_type=source_type,
             status_code=resp.status_code,
             content_type=resp.content_type,
-            published_at=str(published_at) if published_at else None,
+            published_at=pub_str,
             excerpt=excerpt,
             text_length=text_length,
             domain=domain,
+            retrieval_status="retrieved",
+            is_first_party=is_first_party,
+            relevance_score=1.0,
+            is_historical=is_historical_date(pub_str),
             metadata=metadata,
         )
 
@@ -160,3 +219,118 @@ class WebConnector(ResearchConnector):
             sources=[source],
             evidence=evidence,
         )
+
+    async def discover_public_metadata(
+        self,
+        target_url: str,
+        *,
+        limit: int = 5,
+    ) -> ConnectorResult:
+        """Attempt permitted public metadata discovery via robots.txt sitemaps and RSS feeds.
+
+        Used when direct page retrieval is blocked (e.g. HTTP 403). Never bypasses
+        authentication, CAPTCHAs, or robots.txt restrictions.
+        """
+        result = ConnectorResult(connector_name=f"{self.name}_discovery", query_or_target=target_url)
+        parsed = urlparse(target_url)
+        if not parsed.scheme or not parsed.netloc:
+            return result
+        origin = f"{parsed.scheme}://{parsed.netloc}"
+        domain = (parsed.hostname or "").lower()
+
+        sitemap_candidates: list[str] = []
+        try:
+            sitemap_candidates.extend(await self._http.get_robots_sitemaps(target_url))
+        except ToolError as exc:
+            result.warnings.append(f"robots.txt check failed for '{origin}': {exc.message}")
+
+        default_sitemap = urljoin(origin, "/sitemap.xml")
+        if default_sitemap not in sitemap_candidates:
+            sitemap_candidates.append(default_sitemap)
+
+        for sm_url in sitemap_candidates[:2]:
+            if len(result.sources) >= limit:
+                break
+            try:
+                sm_resp = await self._http.fetch_text(sm_url)
+            except ToolError:
+                continue
+            if sm_resp.status_code >= 400 or _is_challenge_page(sm_resp.text, sm_resp.status_code):
+                continue
+            if "<urlset" not in sm_resp.text[:1000].lower() and "<sitemapindex" not in sm_resp.text[:1000].lower():
+                continue
+            try:
+                root = ET.fromstring(sm_resp.text)
+            except ET.ParseError:
+                continue
+
+            for elem in root.iter():
+                if len(result.sources) >= limit:
+                    break
+                tag = elem.tag.rsplit("}", 1)[-1].lower()
+                if tag not in {"url", "sitemap"}:
+                    continue
+                loc = ""
+                lastmod: str | None = None
+                for child in elem:
+                    cname = child.tag.rsplit("}", 1)[-1].lower()
+                    ctext = (child.text or "").strip()
+                    if cname == "loc" and ctext:
+                        loc = ctext
+                    elif cname == "lastmod" and ctext:
+                        lastmod = ctext
+                if not loc:
+                    continue
+                loc_domain = (urlparse(loc).hostname or domain).lower()
+                src = SourceRecord(
+                    source_id=make_source_id(loc),
+                    url=loc,
+                    final_url=loc,
+                    title=f"Sitemap entry: {loc}",
+                    source_type=SourceType.WEBSITE,
+                    status_code=sm_resp.status_code,
+                    content_type=sm_resp.content_type,
+                    published_at=lastmod,
+                    excerpt=f"Public URL listed in sitemap ({sm_resp.final_url}); page body not retrieved.",
+                    text_length=0,
+                    domain=loc_domain,
+                    retrieval_status="metadata_only",
+                    is_first_party=True,
+                    relevance_score=0.9,
+                    is_historical=is_historical_date(lastmod),
+                    metadata={"discovered_via": "sitemap", "sitemap_url": sm_resp.final_url},
+                )
+                result.sources.append(src)
+                result.evidence.append(
+                    make_evidence_from_source(
+                        claim=f"Public URL '{loc}' listed in official sitemap ({sm_resp.final_url}).",
+                        source=src,
+                        confidence=0.7,
+                        status=VerificationStatus.SUPPORTED,
+                    )
+                )
+
+        if len(result.sources) < limit:
+            from universal_innovation_tool.connectors.rss import RssConnector
+
+            rss_conn = RssConnector(self._http)
+            for feed_path in ("/feed", "/feed.xml", "/rss.xml", "/atom.xml"):
+                if len(result.sources) >= limit:
+                    break
+                feed_url = urljoin(origin, feed_path)
+                try:
+                    rss_res = await rss_conn.fetch(feed_url, limit=limit - len(result.sources))
+                except ToolError:
+                    continue
+                for src in rss_res.sources:
+                    src.is_first_party = True
+                    src.is_historical = is_historical_date(src.published_at)
+                    result.sources.append(src)
+                for ev in rss_res.evidence:
+                    ev.is_first_party = True
+                    ev.is_historical = is_historical_date(ev.published_at)
+                    result.evidence.append(ev)
+                if rss_res.sources:
+                    break
+
+        return result

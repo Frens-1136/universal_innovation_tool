@@ -199,6 +199,8 @@ class InnovationEngine:
         count: int = 3,
         target_audience: str = "",
         evidence_urls: list[str] | None = None,
+        research_gaps: list[str] | None = None,
+        validation_experiments: list[str] | None = None,
     ) -> list[IdeaConcept]:
         """Generate diverse, non-truncated idea hypotheses for client-model synthesis."""
         cleaned = " ".join(problem_or_topic.strip().split())
@@ -207,6 +209,12 @@ class InnovationEngine:
 
         n = max(1, min(count, 6))
         urls = evidence_urls or []
+        gaps = [g.strip() for g in (research_gaps or []) if g.strip()][:5]
+        experiments = [e.strip() for e in (validation_experiments or []) if e.strip()] or [
+            f"Conduct 5–10 problem-validation interviews with target users experiencing '{cleaned}'.",
+            "Run a low-cost landing page or clickable prototype test to measure signup/pricing intent.",
+            "Benchmark 2–3 existing alternatives on setup time and missing workflow steps.",
+        ]
         audience = target_audience.strip() or f"Teams and individuals dealing with {cleaned}"
         label = _topic_label(cleaned)
         mechanisms = _CATEGORY_MECHANISMS.get(category, _DEFAULT_MECHANISMS)
@@ -237,6 +245,8 @@ class InnovationEngine:
                         "Potential overlap with existing free tools",
                     ],
                     evidence_urls=urls,
+                    research_gaps_addressed=gaps,
+                    validation_experiments=experiments,
                     hypothesis_status="Generated hypothesis (requires validation against market evidence)",
                     provisional_notes=(
                         []
@@ -310,18 +320,22 @@ class InnovationEngine:
             topic, limit_per_source=limit_per_source
         )
         evidence_urls = [s.final_url for s in problems.sources[:5]]
+        research_gaps = [p.problem for p in problems.problems[:3]] + trends.emerging_opportunities[:2]
         ideas = self.generate_ideas(
             topic,
             category=category,
             count=3,
             evidence_urls=evidence_urls,
+            research_gaps=research_gaps,
         )
         return {
             "topic": topic,
             "problems_found": len(problems.problems),
             "trend_signals_found": len(trends.signals),
+            "research_gaps": research_gaps,
             "problems": [p.model_dump() for p in problems.problems[:5]],
             "top_trends": [t.model_dump() for t in trends.signals[:5]],
             "candidate_ideas": [i.model_dump() for i in ideas],
+            "validation_experiments": ideas[0].validation_experiments if ideas else [],
             "warnings": list(dict.fromkeys(problems.warnings + trends.warnings)),
         }

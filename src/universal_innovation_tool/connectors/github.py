@@ -15,6 +15,7 @@ from universal_innovation_tool.evidence import (
     SourceRecord,
     SourceType,
     VerificationStatus,
+    is_historical_date,
     make_evidence_from_source,
 )
 from universal_innovation_tool.http_client import SafeHttpClient
@@ -83,6 +84,7 @@ class GitHubConnector(ResearchConnector):
                 f"Language: {language}, License: {license_name})"
             ).strip()
 
+            pub_str = str(updated_at) if updated_at else None
             source = SourceRecord(
                 source_id=make_source_id(html_url),
                 url=html_url,
@@ -91,10 +93,13 @@ class GitHubConnector(ResearchConnector):
                 source_type=SourceType.GITHUB_REPO,
                 status_code=resp.status_code,
                 content_type="application/json",
-                published_at=str(updated_at) if updated_at else None,
+                published_at=pub_str,
                 excerpt=excerpt[:400],
                 text_length=len(description),
                 domain="github.com",
+                retrieval_status="retrieved",
+                is_first_party=False,
+                is_historical=is_historical_date(pub_str),
                 metadata={
                     "full_name": full_name,
                     "stars": stars,
